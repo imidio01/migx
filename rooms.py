@@ -32,12 +32,14 @@ ROOMS = [
     {"id": "6a756bd3f670625c9b9a8a9a", "name": "Cricket 3", "actions": ["cricket"], "category": "game"},
     {"id": "6a756bbef670625c9b9a8689", "name": "Cricket 4", "actions": ["cricket"], "category": "game"},
     {"id": "6a756b58a0e8c996a47e1174", "name": "Cricket 5", "actions": ["cricket"], "category": "game"},
+    {"id": "6a73528bcbaf0ef61303bdf5", "name": "Gaming Room", "actions": ["cricket"], "category": "game"},
 
     # ===== GAMES: DICE =====
     {"id": "6a57253f96fc0ea2f727402a", "name": "Dice 1", "actions": ["dice"], "category": "game"},
     {"id": "6a6369ac38aaa64fd0c94b7b", "name": "Dice 2", "actions": ["dice"], "category": "game"},
     {"id": "6a756d95a0e8c996a47e5aa4", "name": "Dice 3", "actions": ["dice"], "category": "game"},
     {"id": "6a756e19f670625c9b9ae5a3", "name": "Dice 4", "actions": ["dice"], "category": "game"},
+    {"id": "6a73528bcbaf0ef61303bdf5", "name": "Gaming Room", "actions": ["dice"], "category": "game"},
 
     # ===== GAMES: LOWCARD =====
     {"id": "6a57239e96fc0ea2f7273311", "name": "Lowcard 1", "actions": ["lowcard"], "category": "game"},
@@ -46,6 +48,7 @@ ROOMS = [
     {"id": "6a756ac607c537cc5ef4cb3a", "name": "Lowcard 4", "actions": ["lowcard"], "category": "game"},
     {"id": "6ad8b26f110fa0be23638535", "name": "Jagoleste", "actions": ["lowcard"], "category": "game"},
     {"id": "6ae17d57a73e4ee323575f6f", "name": "Migx Game Zone", "actions": ["lowcard"], "category": "game"},
+    {"id": "6a73528bcbaf0ef61303bdf5", "name": "Gaming Room", "actions": ["lowcard"], "category": "game"},
     {"id": "6a73528bcbaf0ef61303bdf5", "name": "Gaming Room", "actions": ["lowcard"], "category": "game"},
 ] 
 ACTIONS = [

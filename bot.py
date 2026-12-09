@@ -27,35 +27,34 @@ _LETTER_MAP = {
 # skip_after_loss_rounds: rondas a ignorar depois de uma derrota
 _GAME_PROFILES = {
     "cricket": {
-        "play_prob": 0.08,
-        "min_gap_between_plays": 45,
-        "reaction_min": 2.5,
-        "reaction_max": 6.0,
-        "skip_after_loss_rounds": 3,
+        "play_prob": 0.35,
+        "min_gap_between_plays": 25,
+        "reaction_min": 1.5,
+        "reaction_max": 4.5,
+        "skip_after_loss_rounds": 2,
     },
     "dice": {
-        "play_prob": 0.10,
-        "min_gap_between_plays": 40,
-        "reaction_min": 2.0,
-        "reaction_max": 5.5,
-        "skip_after_loss_rounds": 3,
-    },
-    "lowcard": {
-        "play_prob": 0.18,
-        "min_gap_between_plays": 25,
+        "play_prob": 0.40,
+        "min_gap_between_plays": 22,
         "reaction_min": 1.5,
         "reaction_max": 4.0,
         "skip_after_loss_rounds": 2,
     },
-    "royale": {
-        "play_prob": 0.25,
-        "min_gap_between_plays": 20,
+    "lowcard": {
+        "play_prob": 0.45,
+        "min_gap_between_plays": 18,
         "reaction_min": 1.2,
         "reaction_max": 3.5,
         "skip_after_loss_rounds": 1,
     },
+    "royale": {
+        "play_prob": 0.55,
+        "min_gap_between_plays": 15,
+        "reaction_min": 1.0,
+        "reaction_max": 3.0,
+        "skip_after_loss_rounds": 0,
+    },
 }
-
 
 def fazer_login(username, password):
     url = f"{API_BASE}/trpc/auth.login?batch=1"
@@ -432,102 +431,105 @@ class MigXBot:
         if m:
             return int(m.group(1))
         return None
+def _run_game(self, task):
+    room_id = task.room_ids[0]
+    self._ensure_in_room(room_id)
 
-    def _run_game(self, task):
-        """Loop conservador: entra no jogo, mas joga raramente e de forma irregular."""
-        room_id = task.room_ids[0]
-        self._ensure_in_room(room_id)
+    profile = _GAME_PROFILES.get(task.action, _GAME_PROFILES["dice"])
 
-        profile = _GAME_PROFILES.get(task.action, _GAME_PROFILES["dice"])
+    if task.action == "royale":
+        play_cmd = None           # construído dinamicamente
+        needs_join = False        # apostar já entra no jogo
+    else:
+        play_cmd = {"dice": "!r", "cricket": "!d", "lowcard": "!d"}.get(task.action, "!d")
+        needs_join = True
 
-        join_cmd = "!j"
-        play_cmd = {
-            "dice": "!r",
-            "cricket": "!d",
-            "lowcard": "!d",
-            "royale": "!bet red 100",
-        }.get(task.action, "!d")
+    self._log("info", f"[{task.action}] {task.room_names[0]}: iniciado "
+                      f"(prob={profile['play_prob']}, gap={profile['min_gap_between_plays']}s)")
 
-        self._log("info", f"[{task.action}] {task.room_names[0]}: perfil conservador "
-                         f"(play_prob={profile['play_prob']}, gap>={profile['min_gap_between_plays']}s)")
+    state_key = f"game-{task.id}"
+    game_state = {
+        "last_value": None, "last_value_ts": 0, "last_value_user": None,
+        "my_turn_at": None,
+        "joined": not needs_join,
+        "join_sent_at": 0,
+        "game_over_at": 0,
+        "last_play_ts": 0,
+        "loss_streak": 0,
+        "rounds_since_play": 0,
+    }
+    self._game_states[state_key] = game_state
 
-        state_key = f"game-{task.id}"
-        game_state = {
-            "last_value": None,
-            "last_value_ts": 0,
-            "last_value_user": None,
-            "my_turn_at": None,
-            "joined": False,
-            "last_play_ts": 0,
-            "loss_streak": 0,
-            "rounds_since_play": 0,
-        }
-        self._game_states[state_key] = game_state
+    next_decision = 0
 
-        last_join = 0
-        next_decision = 0
-        JOIN_INTERVAL = 25
+    try:
+        while not task.stop_event.is_set():
+            if task.play_ends_at and time.time() >= task.play_ends_at:
+                self._log("info", f"[{task.action}] duration reached")
+                break
 
-        try:
-            while not task.stop_event.is_set():
-                if task.play_ends_at and time.time() >= task.play_ends_at:
-                    self._log("info", f"[{task.action}] duration reached")
-                    break
+            now = time.time()
 
-                now = time.time()
-
-                # 1) Entrar no jogo (!j) — só se ainda não está dentro
-                if now - last_join >= JOIN_INTERVAL and not game_state["joined"]:
-                    last_join = now
+            # ---- 1) ENTRAR SÓ UMA VEZ (ou depois de game over) ----
+            if needs_join and not game_state["joined"]:
+                can_join = (game_state["join_sent_at"] == 0) or \
+                           (game_state["game_over_at"] > 0 and
+                            now - game_state["game_over_at"] > 5)
+                if can_join and now - game_state["join_sent_at"] > 5:
+                    game_state["join_sent_at"] = now
+                    game_state["game_over_at"] = 0
                     try:
-                        ok, resp = enviar_mensagem_http(self.token, room_id, join_cmd)
-                        if ok:
-                            self._log("info", f"[{task.action}] !j enviado")
-                        else:
-                            self._log("warn", f"[{task.action}] !j rejeitado: {str(resp)[:100]}")
+                        ok, resp = enviar_mensagem_http(self.token, room_id, "!j")
+                        self._log("info" if ok else "warn",
+                                  f"[{task.action}] !j {'enviado' if ok else 'rejeitado: ' + str(resp)[:100]}")
                     except Exception as e:
                         self._log("err", f"[{task.action}] erro !j: {e}")
 
-                # 2) Decidir se joga — com proteções fortes
-                if now >= next_decision:
-                    decision = self._decide_play_conservative(game_state, profile, now)
-                    if decision == "play":
-                        reaction = random.uniform(profile["reaction_min"], profile["reaction_max"])
-                        reaction += random.uniform(0, 1.5)
-                        task.stop_event.wait(reaction)
-                        if task.stop_event.is_set():
-                            break
+            # ---- 2) DECIDIR JOGADA ----
+            if now >= next_decision:
+                decision = self._decide_play_conservative(game_state, profile, now, task.action)
 
-                        try:
-                            ok, resp = enviar_mensagem_http(self.token, room_id, play_cmd)
-                            if ok:
-                                task.gifts_sent += 1
-                                game_state["last_play_ts"] = time.time()
-                                game_state["rounds_since_play"] = 0
-                                self._log("ok", f"[{task.action}] jogada #{task.gifts_sent} "
-                                                 f"(após {reaction:.1f}s)")
-                            else:
-                                self._log("warn", f"[{task.action}] jogada rejeitada: {str(resp)[:100]}")
-                        except Exception as e:
-                            self._log("err", f"[{task.action}] erro jogada: {e}")
+                if decision == "play":
+                    if task.action == "royale":
+                        color  = random.choice(["red", "blue"])   # ← FIX bug 1
+                        amount = random.choice([10, 50, 100])
+                        cmd = f"!bet {color} {amount}"
+                    else:
+                        cmd = play_cmd
 
-                        next_decision = time.time() + profile["min_gap_between_plays"] \
-                                        + random.uniform(0, profile["min_gap_between_plays"] * 0.5)
+                    reaction = random.uniform(profile["reaction_min"], profile["reaction_max"])
+                    task.stop_event.wait(reaction)
+                    if task.stop_event.is_set():
+                        break
 
-                    elif decision == "skip":
-                        game_state["rounds_since_play"] += 1
-                        next_decision = now + random.uniform(4, 12)
-                        self._log("info", f"[{task.action}] skip (última: {game_state['last_value']}, "
-                                          f"rounds_sem_jogar={game_state['rounds_since_play']})")
-                    else:  # wait
-                        next_decision = now + random.uniform(2.0, 5.0)
+                    try:
+                        ok, resp = enviar_mensagem_http(self.token, room_id, cmd)
+                        if ok:
+                            task.gifts_sent += 1
+                            game_state["last_play_ts"] = time.time()
+                            game_state["rounds_since_play"] = 0
+                            game_state["my_turn_at"] = None
+                            self._log("ok", f"[{task.action}] jogada #{task.gifts_sent}: '{cmd}'")
+                        else:
+                            self._log("warn", f"[{task.action}] '{cmd}' rejeitado: {str(resp)[:120]}")
+                    except Exception as e:
+                        self._log("err", f"[{task.action}] erro: {e}")
 
-                task.stop_event.wait(0.8)
-        finally:
-            self._game_states.pop(state_key, None)
+                    next_decision = time.time() + profile["min_gap_between_plays"] \
+                                    + random.uniform(0, profile["min_gap_between_plays"] * 0.4)
 
-        self._log("info", f"[{task.action}] terminou ({task.gifts_sent} jogadas)")
+                elif decision == "skip":
+                    game_state["rounds_since_play"] += 1
+                    next_decision = now + random.uniform(4, 10)
+                else:
+                    next_decision = now + random.uniform(2, 5)
 
+            task.stop_event.wait(0.5)
+    finally:
+        self._game_states.pop(state_key, None)
+
+    self._log("info", f"[{task.action}] terminou ({task.gifts_sent} jogadas)")
+    
     def _decide_play_conservative(self, gs, profile, now):
         """
         Decide se deve jogar — MUITO mais conservador.

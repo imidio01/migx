@@ -20,41 +20,17 @@ _LETTER_MAP = {
     "a": 1, "j": 11, "q": 12, "k": 13, "10": 10,
 }
 
-# --- Perfis de agressividade por jogo ---
-# play_prob: prob. base de jogar quando é "oportuno"
-# min_gap_between_plays: segundos mínimos entre jogadas
-# reaction_min/max: delay antes de mandar o comando
-# skip_after_loss_rounds: rondas a ignorar depois de uma derrota
 _GAME_PROFILES = {
-    "cricket": {
-        "play_prob": 0.35,
-        "min_gap_between_plays": 25,
-        "reaction_min": 1.5,
-        "reaction_max": 4.5,
-        "skip_after_loss_rounds": 2,
-    },
-    "dice": {
-        "play_prob": 0.40,
-        "min_gap_between_plays": 22,
-        "reaction_min": 1.5,
-        "reaction_max": 4.0,
-        "skip_after_loss_rounds": 2,
-    },
-    "lowcard": {
-        "play_prob": 0.45,
-        "min_gap_between_plays": 18,
-        "reaction_min": 1.2,
-        "reaction_max": 3.5,
-        "skip_after_loss_rounds": 1,
-    },
-    "royale": {
-        "play_prob": 0.55,
-        "min_gap_between_plays": 15,
-        "reaction_min": 1.0,
-        "reaction_max": 3.0,
-        "skip_after_loss_rounds": 0,
-    },
+    "cricket": {"play_prob": 0.35, "min_gap_between_plays": 25,
+                "reaction_min": 1.5, "reaction_max": 4.5, "skip_after_loss_rounds": 2},
+    "dice":    {"play_prob": 0.40, "min_gap_between_plays": 22,
+                "reaction_min": 1.5, "reaction_max": 4.0, "skip_after_loss_rounds": 2},
+    "lowcard": {"play_prob": 0.45, "min_gap_between_plays": 18,
+                "reaction_min": 1.2, "reaction_max": 3.5, "skip_after_loss_rounds": 1},
+    "royale":  {"play_prob": 0.55, "min_gap_between_plays": 15,
+                "reaction_min": 1.0, "reaction_max": 3.0, "skip_after_loss_rounds": 0},
 }
+
 
 def fazer_login(username, password):
     url = f"{API_BASE}/trpc/auth.login?batch=1"
@@ -421,18 +397,19 @@ class MigXBot:
     def _parse_roll_value(self, text):
         """Extrai o valor tirado de uma mensagem do sistema."""
         t = text.strip()
-        # Tenta letras primeiro (A, K, Q, J, 10)
         m = re.search(r'\b(A|K|Q|J|10)\b', t, re.I)
         if m:
             v = m.group(1).lower()
             return _LETTER_MAP.get(v)
-        # Tenta número 1-13
         m = re.search(r'\b(1[0-3]|[1-9])\b', t)
         if m:
             return int(m.group(1))
         return None
-    
-        def _run_game(self, task):
+
+    # ------------------------------------------------------------
+    # JOGOS
+    # ------------------------------------------------------------
+    def _run_game(self, task):
         """Loop de jogo: entra UMA vez, decide com base em turno/prob, joga."""
         room_id = task.room_ids[0]
         self._ensure_in_room(room_id)
@@ -467,7 +444,7 @@ class MigXBot:
 
                 now = time.time()
 
-                # --- 1) JOIN: só uma vez, ou depois de game over ---
+                # 1) JOIN só uma vez, ou depois de game over
                 if needs_join and not gs["joined"]:
                     can_join = (gs["join_sent_at"] == 0) or \
                                (gs["game_over_at"] > 0 and now - gs["game_over_at"] > 5)
@@ -484,13 +461,13 @@ class MigXBot:
                         except Exception as e:
                             self._log("err", f"[{task.action}] erro !j: {e}")
 
-                # --- 2) DECIDIR JOGADA ---
+                # 2) DECIDIR JOGADA
                 if now >= next_decision:
                     decision = self._decide_play_conservative(gs, profile, now, task.action)
 
                     if decision == "play":
                         if task.action == "royale":
-                            color  = random.choice(["red", "blue"])
+                            color = random.choice(["red", "blue"])
                             bet_min = int(task.params.get("bet_min", 10) or 10)
                             bet_max = int(task.params.get("bet_max", 100) or 100)
                             if bet_max < bet_min:
@@ -614,3 +591,18 @@ class MigXBot:
                 g["loss_streak"] = max(g.get("loss_streak", 0), 2)
                 g["last_value"] = None
                 g["last_value_ts"] = 0
+
+    def stop(self):
+        with self.tasks_lock:
+            for t in self.tasks.values():
+                if t.status == "running":
+                    t.stop_event.set()
+                    t.status = "stopped"
+                    t.stopped_at = time.time()
+        self.heartbeat_ativo = False
+        self._log("warn", "Stopping bot...")
+        if self.sio and self.sio.connected:
+            try:
+                self.sio.disconnect()
+            except Exception:
+                pass

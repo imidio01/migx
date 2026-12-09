@@ -431,231 +431,186 @@ class MigXBot:
         if m:
             return int(m.group(1))
         return None
-def _run_game(self, task):
-    room_id = task.room_ids[0]
-    self._ensure_in_room(room_id)
-
-    profile = _GAME_PROFILES.get(task.action, _GAME_PROFILES["dice"])
-
-    if task.action == "royale":
-        play_cmd = None           # construído dinamicamente
-        needs_join = False        # apostar já entra no jogo
-    else:
-        play_cmd = {"dice": "!r", "cricket": "!d", "lowcard": "!d"}.get(task.action, "!d")
-        needs_join = True
-
-    self._log("info", f"[{task.action}] {task.room_names[0]}: iniciado "
-                      f"(prob={profile['play_prob']}, gap={profile['min_gap_between_plays']}s)")
-
-    state_key = f"game-{task.id}"
-    game_state = {
-        "last_value": None, "last_value_ts": 0, "last_value_user": None,
-        "my_turn_at": None,
-        "joined": not needs_join,
-        "join_sent_at": 0,
-        "game_over_at": 0,
-        "last_play_ts": 0,
-        "loss_streak": 0,
-        "rounds_since_play": 0,
-    }
-    self._game_states[state_key] = game_state
-
-    next_decision = 0
-
-    try:
-        while not task.stop_event.is_set():
-            if task.play_ends_at and time.time() >= task.play_ends_at:
-                self._log("info", f"[{task.action}] duration reached")
-                break
-
-            now = time.time()
-
-            # ---- 1) ENTRAR SÓ UMA VEZ (ou depois de game over) ----
-            if needs_join and not game_state["joined"]:
-                can_join = (game_state["join_sent_at"] == 0) or \
-                           (game_state["game_over_at"] > 0 and
-                            now - game_state["game_over_at"] > 5)
-                if can_join and now - game_state["join_sent_at"] > 5:
-                    game_state["join_sent_at"] = now
-                    game_state["game_over_at"] = 0
-                    try:
-                        ok, resp = enviar_mensagem_http(self.token, room_id, "!j")
-                        self._log("info" if ok else "warn",
-                                  f"[{task.action}] !j {'enviado' if ok else 'rejeitado: ' + str(resp)[:100]}")
-                    except Exception as e:
-                        self._log("err", f"[{task.action}] erro !j: {e}")
-
-            # ---- 2) DECIDIR JOGADA ----
-            if now >= next_decision:
-                decision = self._decide_play_conservative(game_state, profile, now, task.action)
-
-                if decision == "play":
-                    if task.action == "royale":
-                        color  = random.choice(["red", "blue"])   # ← FIX bug 1
-                        amount = random.choice([10, 50, 100])
-                        cmd = f"!bet {color} {amount}"
-                    else:
-                        cmd = play_cmd
-
-                    reaction = random.uniform(profile["reaction_min"], profile["reaction_max"])
-                    task.stop_event.wait(reaction)
-                    if task.stop_event.is_set():
-                        break
-
-                    try:
-                        ok, resp = enviar_mensagem_http(self.token, room_id, cmd)
-                        if ok:
-                            task.gifts_sent += 1
-                            game_state["last_play_ts"] = time.time()
-                            game_state["rounds_since_play"] = 0
-                            game_state["my_turn_at"] = None
-                            self._log("ok", f"[{task.action}] jogada #{task.gifts_sent}: '{cmd}'")
-                        else:
-                            self._log("warn", f"[{task.action}] '{cmd}' rejeitado: {str(resp)[:120]}")
-                    except Exception as e:
-                        self._log("err", f"[{task.action}] erro: {e}")
-
-                    next_decision = time.time() + profile["min_gap_between_plays"] \
-                                    + random.uniform(0, profile["min_gap_between_plays"] * 0.4)
-
-                elif decision == "skip":
-                    game_state["rounds_since_play"] += 1
-                    next_decision = now + random.uniform(4, 10)
-                else:
-                    next_decision = now + random.uniform(2, 5)
-
-            task.stop_event.wait(0.5)
-    finally:
-        self._game_states.pop(state_key, None)
-
-    self._log("info", f"[{task.action}] terminou ({task.gifts_sent} jogadas)")
     
-    def _decide_play_conservative(self, gs, profile, now):
-        """
-        Decide se deve jogar — MUITO mais conservador.
-        Retorna: 'play', 'wait' ou 'skip'
-        """
-        # 0) Respeitar gap mínimo entre jogadas
-        since_last = now - gs.get("last_play_ts", 0)
-        if since_last < profile["min_gap_between_plays"]:
+        def _run_game(self, task):
+        """Loop de jogo: entra UMA vez, decide com base em turno/prob, joga."""
+        room_id = task.room_ids[0]
+        self._ensure_in_room(room_id)
+
+        profile = _GAME_PROFILES.get(task.action, _GAME_PROFILES["dice"])
+        needs_join = task.action != "royale"
+        play_cmd = {"dice": "!r", "cricket": "!d", "lowcard": "!d"}.get(task.action)
+
+        self._log("info", f"[{task.action}] {task.room_names[0]}: iniciado "
+                          f"(prob={profile['play_prob']}, gap={profile['min_gap_between_plays']}s)")
+
+        state_key = f"game-{task.id}"
+        gs = {
+            "last_value": None, "last_value_ts": 0, "last_value_user": None,
+            "my_turn_at": None,
+            "joined": not needs_join,
+            "join_sent_at": 0,
+            "game_over_at": 0,
+            "last_play_ts": 0,
+            "loss_streak": 0,
+            "rounds_since_play": 0,
+        }
+        self._game_states[state_key] = gs
+
+        next_decision = 0
+
+        try:
+            while not task.stop_event.is_set():
+                if task.play_ends_at and time.time() >= task.play_ends_at:
+                    self._log("info", f"[{task.action}] duration reached")
+                    break
+
+                now = time.time()
+
+                # --- 1) JOIN: só uma vez, ou depois de game over ---
+                if needs_join and not gs["joined"]:
+                    can_join = (gs["join_sent_at"] == 0) or \
+                               (gs["game_over_at"] > 0 and now - gs["game_over_at"] > 5)
+                    if can_join and now - gs["join_sent_at"] > 5:
+                        gs["join_sent_at"] = now
+                        gs["game_over_at"] = 0
+                        try:
+                            ok, resp = enviar_mensagem_http(self.token, room_id, "!j")
+                            self._log(
+                                "info" if ok else "warn",
+                                f"[{task.action}] !j "
+                                + ("enviado" if ok else "rejeitado: " + str(resp)[:100])
+                            )
+                        except Exception as e:
+                            self._log("err", f"[{task.action}] erro !j: {e}")
+
+                # --- 2) DECIDIR JOGADA ---
+                if now >= next_decision:
+                    decision = self._decide_play_conservative(gs, profile, now, task.action)
+
+                    if decision == "play":
+                        if task.action == "royale":
+                            color  = random.choice(["red", "blue"])
+                            bet_min = int(task.params.get("bet_min", 10) or 10)
+                            bet_max = int(task.params.get("bet_max", 100) or 100)
+                            if bet_max < bet_min:
+                                bet_max = bet_min
+                            amount = random.randint(bet_min, bet_max)
+                            cmd = f"!bet {color} {amount}"
+                        else:
+                            cmd = play_cmd
+
+                        reaction = random.uniform(profile["reaction_min"], profile["reaction_max"])
+                        task.stop_event.wait(reaction)
+                        if task.stop_event.is_set():
+                            break
+
+                        try:
+                            ok, resp = enviar_mensagem_http(self.token, room_id, cmd)
+                            if ok:
+                                task.gifts_sent += 1
+                                gs["last_play_ts"] = time.time()
+                                gs["rounds_since_play"] = 0
+                                gs["my_turn_at"] = None
+                                self._log("ok", f"[{task.action}] jogada #{task.gifts_sent}: '{cmd}'")
+                            else:
+                                self._log("warn", f"[{task.action}] '{cmd}' rejeitado: {str(resp)[:120]}")
+                        except Exception as e:
+                            self._log("err", f"[{task.action}] erro jogada: {e}")
+
+                        next_decision = time.time() + profile["min_gap_between_plays"] \
+                                        + random.uniform(0, profile["min_gap_between_plays"] * 0.4)
+                    elif decision == "skip":
+                        gs["rounds_since_play"] += 1
+                        next_decision = now + random.uniform(4, 10)
+                    else:
+                        next_decision = now + random.uniform(2, 5)
+
+                task.stop_event.wait(0.5)
+        finally:
+            self._game_states.pop(state_key, None)
+
+        self._log("info", f"[{task.action}] terminou ({task.gifts_sent} jogadas)")
+
+    def _decide_play_conservative(self, gs, profile, now, action):
+        if now - gs.get("last_play_ts", 0) < profile["min_gap_between_plays"]:
             return "wait"
 
-        # 1) Se estamos num "loss streak" obrigatório, skip
         if gs["loss_streak"] > 0:
             gs["loss_streak"] -= 1
             return "skip"
 
-        last_val = gs["last_value"]
-        last_ts = gs["last_value_ts"]
+        if action == "royale":
+            return "play" if random.random() < profile["play_prob"] else "wait"
 
-        # 2) Sem info -> probabilidade baixíssima de jogar
-        if last_val is None:
-            return "play" if random.random() < profile["play_prob"] * 0.5 else "wait"
-
-        age = now - last_ts
-        if age < 2.0:
-            return "wait"
-
-        # 3) Aplicar probabilidade base do perfil
-        if random.random() > profile["play_prob"]:
-            # mesmo quando "decide jogar", 60% das vezes ainda espera
-            if random.random() < 0.60:
+        my_turn_at = gs.get("my_turn_at")
+        if my_turn_at:
+            turn_age = now - my_turn_at
+            if turn_age > 12:
+                gs["my_turn_at"] = None
                 return "wait"
-            return "skip"
-
-        # 4) Mesmo dentro dos 8-25% de "quer jogar", filtrar por valor observado
-        high = last_val >= 9
-        low = last_val <= 5
-
-        if high:
-            r = random.random()
-            if r < 0.85:
-                gs["loss_streak"] = profile["skip_after_loss_rounds"]
-                return "skip"
-            elif r < 0.97:
+            if turn_age < 0.8:
                 return "wait"
-            else:
-                return "play" if random.random() < 0.5 else "skip"
+            return "play" if random.random() < 0.95 else "skip"
 
-        if low:
-            r = random.random()
-            if r < 0.55:
-                return "play"
-            elif r < 0.85:
-                return "wait"
-            else:
-                return "skip"
-
-        # neutro -> raramente
-        r = random.random()
-        if r < 0.30:
-            return "play"
-        elif r < 0.75:
-            return "wait"
-        else:
-            gs["loss_streak"] = profile["skip_after_loss_rounds"]
-            return "skip"
+        return "play" if random.random() < profile["play_prob"] * 0.6 else "wait"
 
     def _on_room_message(self, data):
         self.mensagens_recebidas += 1
         msg = data.get("message", {}) or {}
-        content = msg.get("content", "")
+        content = msg.get("content", "") or ""
         sender = msg.get("sender", {}) or {}
         sender_name = sender.get("username", "?")
         mtype = msg.get("messageType", "")
 
-        if mtype == "system":
-            clean = re.sub(r"<[^>]+>", "", content)[:200]
+        clean = re.sub(r"<[^>]+>", "", content)[:200]
+        lower = clean.lower()
+        my_name = (self.username or "").lower()
+
+        is_system = (mtype == "system") or (not sender_name) or (sender_name == "?")
+        if is_system:
             self._log("info", f"[system] {clean}")
-
-            # Tentar extrair valor tirado
-            val = self._parse_roll_value(clean)
-            if val is not None:
-                for key, gs in self._game_states.items():
-                    gs["last_value"] = val
-                    gs["last_value_ts"] = time.time()
-                    gs["last_value_user"] = sender_name
-
-            # Detetar "your turn" / "sua vez" / "é a tua vez"
-            lower = clean.lower()
-            if any(k in lower for k in ("your turn", "sua vez", "é a tua vez", "your move", "tua vez")):
-                for key, gs in self._game_states.items():
-                    gs["my_turn_at"] = time.time()
-
-            # Detetar entrada no jogo
-            if any(k in lower for k in ("joined the game", "entrou no jogo", "entrou na partida")):
-                if self.username and self.username.lower() in lower:
-                    for key, gs in self._game_states.items():
-                        gs["joined"] = True
-
-            # Detetar fim de jogo
-            if any(k in lower for k in ("game over", "fim do jogo", "terminou", "winner", "vencedor")):
-                for key, gs in self._game_states.items():
-                    gs["joined"] = False
-                    gs["last_value"] = None
-                    gs["last_value_ts"] = 0
-
-            # Detetar derrota -> forçar pausa (loss_streak)
-            if any(k in lower for k in ("you lost", "perdeste", "lost the round", "perdeu")):
-                for key, gs in self._game_states.items():
-                    gs["loss_streak"] = max(gs.get("loss_streak", 0), 3)
-                    gs["joined"] = False
-                    gs["last_value"] = None
-                    gs["last_value_ts"] = 0
         else:
-            self._log("info", f"{sender_name}: {content[:140]}")
+            self._log("info", f"{sender_name}: {clean[:140]}")
 
-    def stop(self):
-        with self.tasks_lock:
-            for t in self.tasks.values():
-                if t.status == "running":
-                    t.stop_event.set()
-                    t.status = "stopped"
-                    t.stopped_at = time.time()
-        self.heartbeat_ativo = False
-        self._log("warn", "Stopping bot...")
-        if self.sio and self.sio.connected:
-            try:
-                self.sio.disconnect()
-            except Exception:
-                pass
+        # valor tirado (A/K/Q/J/10 ou 1-13)
+        val = self._parse_roll_value(clean)
+        if val is not None:
+            for g in self._game_states.values():
+                g["last_value"] = val
+                g["last_value_ts"] = time.time()
+                g["last_value_user"] = sender_name
+
+        # é a nossa vez?
+        if any(k in lower for k in ("your turn", "sua vez", "é a tua vez",
+                                    "your move", "tua vez", "it's your",
+                                    "play now", "joga agora")):
+            for g in self._game_states.values():
+                g["my_turn_at"] = time.time()
+        elif my_name and my_name in lower and \
+             any(k in lower for k in ("turn", "vez", "play", "joga", "roll", "deal")):
+            for g in self._game_states.values():
+                g["my_turn_at"] = time.time()
+
+        # entrou no jogo?
+        if my_name and my_name in lower and \
+           any(k in lower for k in ("joined", "entrou", "is now in", "now playing")):
+            for g in self._game_states.values():
+                g["joined"] = True
+
+        # fim de jogo
+        if any(k in lower for k in ("game over", "fim do jogo", "terminou",
+                                    "winner", "vencedor", "round ended")):
+            for g in self._game_states.values():
+                g["joined"] = False
+                g["game_over_at"] = time.time()
+                g["last_value"] = None
+                g["last_value_ts"] = 0
+                g["my_turn_at"] = None
+
+        # derrota
+        if any(k in lower for k in ("you lost", "perdeste", "lost the round", "perdeu")):
+            for g in self._game_states.values():
+                g["loss_streak"] = max(g.get("loss_streak", 0), 2)
+                g["last_value"] = None
+                g["last_value_ts"] = 0

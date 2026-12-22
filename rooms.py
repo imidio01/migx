@@ -23,9 +23,10 @@ ROOMS = [
     {"id": "6aedf21f365db30c1d055fac", "name": "happy Diwali", "actions": ["park", "gift"], "category": "chat"},
     {"id": "6aa91fa59093651bf8ba2492", "name": "Mortal Kombat", "actions": ["park", "gift"], "category": "chat"},
     {"id": "6adfcdfb9187d0bf2c5db0fb", "name": "Migx Maldives", "actions": ["park", "gift"], "category": "chat"},
+    {"id": "6b195d9ce6d26a3d82672b42", "name": "Merry Christmas", "actions": ["park", "gift"], "category": "chat"},
     
     
-    # ===== GAMES: ROYALE =====  
+    # ===== GAMES: ROYALE =====   
     {"id": "6a5c48110cf9038123569837", "name": "Royale Battle", "actions": ["royale"], "category": "game"},
 
     # ===== GAMES: CRICKET =====
